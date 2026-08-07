@@ -1,0 +1,117 @@
+import asyncio
+import time
+from typing import Dict, List, Optional
+from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import httpx
+
+app = FastAPI(title="Bharat-Grid Central Orchestrator")
+
+# Enable CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Allow all origins for the MVP
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Global in-memory state
+connected_nodes: Dict[str, dict] = {}
+
+class NodeRegistration(BaseModel):
+    node_id: str
+    available_cpu: int
+    available_ram_gb: int
+    port: Optional[int] = 9000 # Default port for node client
+    ip_address: Optional[str] = "127.0.0.1"
+
+class NodeHeartbeat(BaseModel):
+    node_id: str
+
+class DeploymentRequest(BaseModel):
+    app_name: str
+    docker_image: str
+
+async def node_cleanup_task():
+    """Background task to remove nodes that haven't sent a heartbeat in 20 seconds."""
+    while True:
+        current_time = time.time()
+        expired_nodes = []
+        for node_id, node_data in connected_nodes.items():
+            if current_time - node_data['last_seen'] > 20:
+                expired_nodes.append(node_id)
+        
+        for node_id in expired_nodes:
+            print(f"Node {node_id} expired. Removing from active nodes.")
+            del connected_nodes[node_id]
+            
+        await asyncio.sleep(5) # Run cleanup check every 5 seconds
+
+@app.on_event("startup")
+async def startup_event():
+    asyncio.create_task(node_cleanup_task())
+
+@app.post("/api/nodes/register")
+async def register_node(node: NodeRegistration):
+    try:
+        connected_nodes[node.node_id] = {
+            "node_id": node.node_id,
+            "available_cpu": node.available_cpu,
+            "available_ram_gb": node.available_ram_gb,
+            "port": node.port,
+            "ip_address": node.ip_address,
+            "last_seen": time.time()
+        }
+        return {"status": "success", "message": f"Node {node.node_id} registered successfully."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/nodes/heartbeat")
+async def receive_heartbeat(heartbeat: NodeHeartbeat):
+    if heartbeat.node_id in connected_nodes:
+        connected_nodes[heartbeat.node_id]['last_seen'] = time.time()
+        return {"status": "success"}
+    else:
+        raise HTTPException(status_code=404, detail="Node not found. Please register first.")
+
+@app.get("/api/nodes/active")
+async def get_active_nodes():
+    # Return list without exposing the exact last_seen float for cleaner output if desired, 
+    # but we'll return the full data for the dashboard.
+    return list(connected_nodes.values())
+
+@app.post("/api/deploy")
+async def deploy_application(req: DeploymentRequest):
+    if not connected_nodes:
+        raise HTTPException(status_code=503, detail="No active nodes available for deployment.")
+    
+    # Simple resource matching: find the node with the maximum RAM
+    target_node_id = max(connected_nodes, key=lambda k: connected_nodes[k]['available_ram_gb'])
+    target_node = connected_nodes[target_node_id]
+    
+    # Send HTTP request to the node client
+    node_ip = target_node.get("ip_address", "127.0.0.1")
+    node_port = target_node.get("port", 9000)
+    
+    print(f"Routing deployment of {req.docker_image} to node {target_node_id} at {node_ip}:{node_port}")
+    
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.post(f"http://{node_ip}:{node_port}/deploy", json={"docker_image": req.docker_image})
+            response.raise_for_status()
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to reach target node: {e}")
+
+    return {
+        "status": "success", 
+        "message": "Deployment routed successfully.",
+        "app_name": req.app_name,
+        "target_node": target_node,
+        "node_response": response.json()
+    }
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
