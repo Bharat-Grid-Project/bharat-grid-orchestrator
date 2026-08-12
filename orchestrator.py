@@ -1,7 +1,7 @@
 import asyncio
 import time
 from typing import Dict, List, Optional
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import httpx
@@ -19,6 +19,9 @@ app.add_middleware(
 
 # Global in-memory state
 connected_nodes: Dict[str, dict] = {}
+
+# Security Token
+API_TOKEN = "BHARAT_GRID_ALPHA_TOKEN"
 
 class NodeRegistration(BaseModel):
     node_id: str
@@ -54,7 +57,9 @@ async def startup_event():
     asyncio.create_task(node_cleanup_task())
 
 @app.post("/api/nodes/register")
-async def register_node(node: NodeRegistration):
+async def register_node(node: NodeRegistration, x_api_token: str = Header(None)):
+    if x_api_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="Unauthorized node token")
     try:
         connected_nodes[node.node_id] = {
             "node_id": node.node_id,
@@ -69,7 +74,9 @@ async def register_node(node: NodeRegistration):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/nodes/heartbeat")
-async def receive_heartbeat(heartbeat: NodeHeartbeat):
+async def receive_heartbeat(heartbeat: NodeHeartbeat, x_api_token: str = Header(None)):
+    if x_api_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="Unauthorized node token")
     if heartbeat.node_id in connected_nodes:
         connected_nodes[heartbeat.node_id]['last_seen'] = time.time()
         return {"status": "success"}
