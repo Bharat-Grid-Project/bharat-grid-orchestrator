@@ -32,6 +32,7 @@ class NodeRegistration(BaseModel):
 
 class NodeHeartbeat(BaseModel):
     node_id: str
+    cpu_usage_percent: Optional[float] = 0.0
 
 class DeploymentRequest(BaseModel):
     app_name: str
@@ -79,6 +80,7 @@ async def receive_heartbeat(heartbeat: NodeHeartbeat, x_api_token: str = Header(
         raise HTTPException(status_code=401, detail="Unauthorized node token")
     if heartbeat.node_id in connected_nodes:
         connected_nodes[heartbeat.node_id]['last_seen'] = time.time()
+        connected_nodes[heartbeat.node_id]['current_cpu_load'] = heartbeat.cpu_usage_percent
         return {"status": "success"}
     else:
         raise HTTPException(status_code=404, detail="Node not found. Please register first.")
@@ -89,13 +91,19 @@ async def get_active_nodes():
     # but we'll return the full data for the dashboard.
     return list(connected_nodes.values())
 
+def calculate_node_score(node):
+    ram = node.get('available_ram_gb', 1)
+    cpu_load = node.get('current_cpu_load', 100.0)
+    # Give higher score for more RAM and lower CPU load
+    return ram * (100.0 - cpu_load)
+
 @app.post("/api/deploy")
 async def deploy_application(req: DeploymentRequest):
     if not connected_nodes:
         raise HTTPException(status_code=503, detail="No active nodes available for deployment.")
     
-    # Simple resource matching: find the node with the maximum RAM
-    target_node_id = max(connected_nodes, key=lambda k: connected_nodes[k]['available_ram_gb'])
+    # Smart Load Balancing: Route to the healthiest node (Score = RAM * (100 - CPU_Load))
+    target_node_id = max(connected_nodes, key=lambda k: calculate_node_score(connected_nodes[k]))
     target_node = connected_nodes[target_node_id]
     
     # Send HTTP request to the node client
