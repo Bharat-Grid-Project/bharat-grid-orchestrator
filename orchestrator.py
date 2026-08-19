@@ -140,7 +140,15 @@ async def receive_heartbeat(heartbeat: NodeHeartbeat, db: Session = Depends(get_
 @app.get("/api/nodes/active")
 async def get_active_nodes(db: Session = Depends(get_db)):
     nodes = db.query(models.Node).all()
-    return nodes
+    return [{
+        "node_id": n.node_id,
+        "available_cpu": n.available_cpu,
+        "available_ram_gb": n.available_ram_gb,
+        "port": n.port,
+        "ip_address": n.ip_address,
+        "last_seen": n.last_seen,
+        "current_cpu_load": n.current_cpu_load
+    } for n in nodes]
 
 def calculate_node_score(node: models.Node):
     ram = node.available_ram_gb if node.available_ram_gb else 1
