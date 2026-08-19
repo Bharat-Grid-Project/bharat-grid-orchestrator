@@ -1,7 +1,10 @@
 import asyncio
 import time
+import jwt
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Header, Depends
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import httpx
@@ -24,8 +27,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Security Token
-API_TOKEN = "BHARAT_GRID_ALPHA_TOKEN"
+# JWT Configuration
+SECRET_KEY = "SUPER_SECRET_BHARAT_GRID_KEY"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60
+
+# The initial secret nodes use to request a JWT session
+INITIAL_NODE_SECRET = "BHARAT_GRID_ALPHA_TOKEN"
+
+security = HTTPBearer()
+
+class LoginRequest(BaseModel):
+    node_secret: str
 
 class NodeRegistration(BaseModel):
     node_id: str
@@ -42,13 +55,29 @@ class DeploymentRequest(BaseModel):
     app_name: str
     docker_image: str
 
+def create_access_token(data: dict):
+    to_encode = data.copy()
+    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+def verify_jwt_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return payload
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token has expired. Please login again.")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Could not validate credentials.")
+
 async def node_cleanup_task():
     """Background task to remove nodes that haven't sent a heartbeat in 20 seconds."""
     while True:
         try:
             db = next(get_db())
             current_time = time.time()
-            # Filter nodes where last_seen is older than 20 seconds
             expired_nodes = db.query(models.Node).filter(current_time - models.Node.last_seen > 20).all()
             for node in expired_nodes:
                 print(f"Node {node.node_id} expired. Removing from active nodes.")
@@ -63,11 +92,16 @@ async def node_cleanup_task():
 async def startup_event():
     asyncio.create_task(node_cleanup_task())
 
-@app.post("/api/nodes/register")
-async def register_node(node: NodeRegistration, x_api_token: str = Header(None), db: Session = Depends(get_db)):
-    if x_api_token != API_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized node token")
+@app.post("/api/auth/login")
+async def login_for_access_token(req: LoginRequest):
+    if req.node_secret != INITIAL_NODE_SECRET:
+        raise HTTPException(status_code=401, detail="Invalid node secret")
     
+    access_token = create_access_token(data={"sub": "node"})
+    return {"access_token": access_token, "token_type": "bearer"}
+
+@app.post("/api/nodes/register")
+async def register_node(node: NodeRegistration, db: Session = Depends(get_db), token_data: dict = Depends(verify_jwt_token)):
     try:
         db_node = db.query(models.Node).filter(models.Node.node_id == node.node_id).first()
         if db_node:
@@ -88,15 +122,12 @@ async def register_node(node: NodeRegistration, x_api_token: str = Header(None),
             )
             db.add(db_node)
         db.commit()
-        return {"status": "success", "message": f"Node {node.node_id} registered successfully."}
+        return {"status": "success", "message": f"Node {node.node_id} registered securely via JWT."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/nodes/heartbeat")
-async def receive_heartbeat(heartbeat: NodeHeartbeat, x_api_token: str = Header(None), db: Session = Depends(get_db)):
-    if x_api_token != API_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized node token")
-    
+async def receive_heartbeat(heartbeat: NodeHeartbeat, db: Session = Depends(get_db), token_data: dict = Depends(verify_jwt_token)):
     db_node = db.query(models.Node).filter(models.Node.node_id == heartbeat.node_id).first()
     if db_node:
         db_node.last_seen = time.time()
