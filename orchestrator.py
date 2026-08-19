@@ -196,6 +196,18 @@ async def deploy_application(req: DeploymentRequest, db: Session = Depends(get_d
         "node_response": response.json()
     }
 
+@app.get("/api/deployments")
+async def get_deployments(db: Session = Depends(get_db)):
+    deps = db.query(models.Deployment).all()
+    return [{
+        "id": d.id,
+        "app_name": d.app_name,
+        "docker_image": d.docker_image,
+        "target_node_id": d.target_node_id,
+        "status": d.status,
+        "timestamp": d.timestamp
+    } for d in deps]
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
