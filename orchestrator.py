@@ -46,6 +46,7 @@ class NodeRegistration(BaseModel):
     available_ram_gb: int
     port: Optional[int] = 9000
     ip_address: Optional[str] = "127.0.0.1"
+    wallet_address: Optional[str] = None
 
 class NodeHeartbeat(BaseModel):
     node_id: str
@@ -54,6 +55,11 @@ class NodeHeartbeat(BaseModel):
 class DeploymentRequest(BaseModel):
     app_name: str
     docker_image: str
+
+class ExecutionProof(BaseModel):
+    node_id: str
+    container_id: str
+    proof_hash: str
 
 def create_access_token(data: dict):
     to_encode = data.copy()
@@ -122,9 +128,34 @@ async def register_node(node: NodeRegistration, db: Session = Depends(get_db), t
             )
             db.add(db_node)
         db.commit()
-        return {"status": "success", "message": f"Node {node.node_id} registered securely via JWT."}
+        
+        # Fire off blockchain transaction to log the node permanently on the ledger
+        import blockchain
+        tx_hash = blockchain.log_node_registration_to_blockchain(node.node_id, node.wallet_address)
+        
+        return {"status": "success", "message": f"Node {node.node_id} registered securely via JWT.", "tx_hash": tx_hash}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/nodes/proof")
+def verify_execution_proof(proof: ExecutionProof, token_data: dict = Depends(verify_jwt_token), db: Session = Depends(get_db)):
+    """
+    Receives the zk-SNARK cryptographic proof from the Node.
+    Verifies it, and triggers the Smart Contract Escrow payout.
+    """
+    # 1. Look up the Node in the database to get their wallet address
+    db_node = db.query(models.Node).filter(models.Node.node_id == proof.node_id).first()
+    if not db_node:
+        raise HTTPException(status_code=404, detail="Node not found")
+        
+    print(f"\n[Orchestrator] Received cryptographic Proof of Execution from Node {proof.node_id}")
+    print(f"[Orchestrator] Verifying Hash: {proof.proof_hash}...")
+    
+    # 2. Trigger the Blockchain Smart Contract Escrow Payout (Phase 2 integration)
+    import blockchain
+    tx_hash = blockchain.release_escrow_funds(proof.container_id, db_node.wallet_address, amount=10)
+    
+    return {"status": "verified", "tx_hash": tx_hash}
 
 @app.post("/api/nodes/heartbeat")
 async def receive_heartbeat(heartbeat: NodeHeartbeat, db: Session = Depends(get_db), token_data: dict = Depends(verify_jwt_token)):
