@@ -11,6 +11,9 @@ MOCK_NODE_PORT = 9999
 class MockNodeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == '/deploy':
+            content_length = int(self.headers.get('Content-Length', 0))
+            if content_length > 0:
+                self.rfile.read(content_length)
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
             self.end_headers()
