@@ -1,17 +1,22 @@
 from web3 import Web3
 import os
 
-# For SIH hackathon MVP, we connect to a public testnet node (e.g., Sepolia)
-INFURA_URL = "https://sepolia.infura.io/v3/YOUR_INFURA_PROJECT_ID"
+# For production or testnet deployment, configure INFURA_URL / BHARAT_GRID_RPC_URL in env
+INFURA_URL = os.environ.get("BHARAT_GRID_RPC_URL", "https://sepolia.infura.io/v3/YOUR_INFURA_PROJECT_ID")
 
-try:
-    w3 = Web3(Web3.HTTPProvider(INFURA_URL))
-    if not w3.is_connected():
+w3 = None
+if "YOUR_INFURA_PROJECT_ID" not in INFURA_URL:
+    try:
+        candidate = Web3(Web3.HTTPProvider(INFURA_URL, request_kwargs={"timeout": 2}))
+        if candidate.is_connected():
+            w3 = candidate
+    except Exception:
         w3 = None
-except Exception:
-    w3 = None
 
-REGISTRY_CONTRACT_ADDRESS = "0xd9145CCE52D386f254917e481eB44e9943F39138"
+REGISTRY_CONTRACT_ADDRESS = os.environ.get(
+    "BHARAT_GRID_REGISTRY_CONTRACT",
+    "0xd9145CCE52D386f254917e481eB44e9943F39138",
+)
 
 def log_node_registration_to_blockchain(node_id: str, wallet_address: str):
     """
